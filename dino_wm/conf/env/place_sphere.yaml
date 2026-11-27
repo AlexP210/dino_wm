@@ -4,6 +4,10 @@ kwargs:
   # Where sample_random_init_goal_states (goal_source: 'random_state') draws demonstrated
   # init/goal pairs from — the same recording the world model trains on.
   goal_data_path: ${env.dataset.data_path}
+  # The observation camera (custom_maniskill_tasks `make_env(cameras=...)` specs; exactly one).
+  # Must be the camera the dataset was recorded through: the wrist camera at 224 px.
+  cameras:
+    - {name: wrist, preset: wrist, resolution: 224}
 
 dataset:
   _target_: "datasets.placesphere_dset.load_placesphere_slice_train_val"

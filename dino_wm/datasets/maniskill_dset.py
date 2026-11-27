@@ -32,8 +32,8 @@ def _detect_camera(traj: h5py.Group, camera: Optional[str], path: Path) -> str:
     """Which sensor's images this recording carries.
 
     Read off the file rather than hardcoded, because which camera a recording holds is a
-    property of how it was replayed: `--camera-view wrist` writes `hand_camera` and drops the
-    task's own camera, `focused`/`default` write `base_camera`. Deriving it here means the rgb
+    property of how it was replayed: `--cameras wrist:wrist:224` writes `hand_camera` and drops the
+    task's own camera, the `task`/`focused` presets write `base_camera`. Deriving it here means the rgb
     and the DINO features can never be looked up under different cameras -- a mismatch that
     costs nothing at load time (both the dataset loader and the env wrapper silently skip
     observation paths they cannot resolve) and only surfaces much later as a missing key.
@@ -43,7 +43,7 @@ def _detect_camera(traj: h5py.Group, camera: Optional[str], path: Path) -> str:
         raise ValueError(
             f"{path.name} has no obs/sensor_data: this is a state-only recording (obs_mode="
             "state, what tools/ppo_stages_fast.py writes). Render it to images first with "
-            "tools/replay_trajectory.py -o rgb --camera-view <view> --save-traj."
+            "tools/replay_trajectory.py -o rgb --cameras <name>:<preset>:<resolution> --save-traj."
         )
     cameras = sorted(name for name in sensors if "rgb" in sensors[name])
     if camera is not None:

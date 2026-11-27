@@ -29,32 +29,20 @@ import torch
 # The env is built by the project's central definition (environments/custom_maniskill_tasks),
 # which also registers the -v1.1 task ids and is what the dataset recorder, the trajectory
 # converter and TSD's online task build their envs with. Importing it registers those ids.
-from custom_maniskill_tasks import (
-    DEFAULT_CAMERA_RESOLUTION,
-    FOCUSED_CAMERA_UID,
-    WRIST_CAMERA_UID,
-    make_env,
-)
+from custom_maniskill_tasks import make_env, resolve_cameras
 
 from utils import aggregate_dct
 
-CAMERA_VIEW = "wrist"
-"""Which of the central camera views the observations come from; the dataset must have been
-recorded through the same one. The DINO features the world model was trained on were rendered
-from that viewpoint at that resolution, so planning against a differently-posed camera silently
-puts every goal image and every encoder input off-distribution -- this is not a free parameter,
-it is a property of the checkpoint being planned with."""
+CAMERAS = ({"name": "wrist", "preset": "wrist", "resolution": 224},)
+"""The camera the observations come from, as `make_env(cameras=...)` takes it; the dataset must
+have been recorded through the same one. The DINO features the world model was trained on were
+rendered from that viewpoint at that resolution, so planning against a differently-posed camera
+silently puts every goal image and every encoder input off-distribution -- this is not a free
+parameter, it is a property of the checkpoint being planned with.
 
-OBSERVATION_CAMERA = {
-    "wrist": WRIST_CAMERA_UID,
-    "focused": FOCUSED_CAMERA_UID,
-    "default": FOCUSED_CAMERA_UID,
-    "standard": FOCUSED_CAMERA_UID,
-}
-"""Which sensor `_get_obs` reads for each view. The wrist view drops the task's own camera, so
-this cannot be hardcoded to base_camera."""
-
-CAMERA_RESOLUTION = DEFAULT_CAMERA_RESOLUTION
+The ManiSkill env configs (conf/env/<task>.yaml) state it explicitly under `kwargs.cameras`; this
+default is what checkpoints whose frozen hydra.yaml predates that key were trained on (the old
+`camera_view="wrist"` at 224 px), so they stay plannable."""
 
 # Actor and articulation state rows are [p(3), q(4), linear_velocity(3), angular_velocity(3)],
 # so a task's success criterion can read pose and velocity straight out of the flat vector.
@@ -111,8 +99,9 @@ class ManiSkillPlanningWrapper(gym.Env, abc.ABC):
 
     Args:
         task_id: which registered task to build; defaults to the subclass's `task_id`.
-        camera_view: which camera the observations come from; see `CAMERA_VIEW`. Must match the
-            recording the world model was trained on.
+        cameras: the observation camera, a one-element list of `make_env` camera specs
+            ({name, preset, resolution[, fov]}); see `CAMERAS`. Must match the recording the world
+            model was trained on. This wrapper is single-camera: a longer list is refused.
         sim_backend: "physx_cpu" (default) or "physx_cuda". Two reasons for the default,
             neither of them "match the recording" -- the datasets were in fact recorded on
             physx_cuda. First, planning instantiates n_evals *separate* single-env instances in
@@ -179,14 +168,20 @@ class ManiSkillPlanningWrapper(gym.Env, abc.ABC):
         control_mode: str = "pd_ee_delta_pos",
         obs_mode: str = "rgb",
         reward_mode: str = "normalized_dense",
-        render_size: int = CAMERA_RESOLUTION,
         task_id: str = None,
-        camera_view: str = CAMERA_VIEW,
+        cameras=CAMERAS,
         goal_data_path: str = None,
         goal_split: str = "valid",
         goal_split_ratio: float = 0.8,
         goal_split_seed: int = 42,
     ):
+        specs = resolve_cameras(cameras)
+        if specs is None or len(specs) != 1:
+            raise ValueError(
+                f"ManiSkillPlanningWrapper observes through exactly one camera, but cameras={cameras} "
+                f"lists {0 if specs is None else len(specs)}; give a one-element list."
+            )
+        camera = specs[0]
         # frame_skip=1 and no frame stacking on purpose: DINO-WM does its own chunking, in the
         # planner (`rearrange(actions, "b (t f) d -> b t (f d)")`) and in TrajSlicerDataset, and
         # flattens back to primitive actions before calling step_multiple. The wrappers
@@ -196,8 +191,7 @@ class ManiSkillPlanningWrapper(gym.Env, abc.ABC):
             num_envs=1,
             obs_mode=obs_mode,
             control_mode=control_mode,
-            camera_view=camera_view,
-            camera_resolution=render_size,
+            cameras=[camera.to_config()],
             sim_backend=sim_backend,
             reward_mode=reward_mode,
             reconfiguration_freq=reconfiguration_freq,
@@ -205,8 +199,9 @@ class ManiSkillPlanningWrapper(gym.Env, abc.ABC):
             n_frames=None,
         )
         self._base = self._env.unwrapped
-        self.render_size = render_size
-        self._camera_uid = OBSERVATION_CAMERA[camera_view]
+        self.render_size = camera.resolution
+        # the sensor uid the env renders that camera under, `obs["sensor_data"][uid]`
+        self._camera_uid = camera.uid
         self._seed = None
 
         self._goal_data_path = goal_data_path
@@ -241,7 +236,7 @@ class ManiSkillPlanningWrapper(gym.Env, abc.ABC):
         # Advertised for gym's benefit; the planning stack consumes the dict returned by
         # _get_obs() directly and never samples from this.
         self.observation_space = gym.spaces.Box(
-            low=0, high=255, shape=(render_size, render_size, 3), dtype=np.uint8
+            low=0, high=255, shape=(camera.resolution, camera.resolution, 3), dtype=np.uint8
         )
 
     # ------------------------------------------------------------------ #
